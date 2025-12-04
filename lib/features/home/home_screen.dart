@@ -219,4 +219,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
   }
+
+  Future<void> _signOut() async {
+    await AuthService().signOut();
+  }
 }
