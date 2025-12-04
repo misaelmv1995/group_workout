@@ -139,8 +139,12 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
               decoration: const InputDecoration(labelText: 'Week Starts On'),
               items: const [
                 DropdownMenuItem(value: 'Monday', child: Text('Monday')),
-                DropdownMenuItem(value: 'Sunday', child: Text('Sunday')),
+                DropdownMenuItem(value: 'Tuesday', child: Text('Tuesday')),
+                DropdownMenuItem(value: 'Wednesday', child: Text('Wednesday')),
+                DropdownMenuItem(value: 'Thursday', child: Text('Thursday')),
+                DropdownMenuItem(value: 'Friday', child: Text('Friday')),
                 DropdownMenuItem(value: 'Saturday', child: Text('Saturday')),
+                DropdownMenuItem(value: 'Sunday', child: Text('Sunday')),
               ],
               onChanged: (val) => setState(() => _weekStartDay = val!),
             ),

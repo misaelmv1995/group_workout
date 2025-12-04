@@ -2,11 +2,20 @@
 create extension if not exists "uuid-ossp";
 
 -- Enums
-create type payment_period_type as enum ('weekly', 'monthly', 'quarterly', 'custom');
-create type user_role as enum ('owner', 'admin', 'member');
+do $$ begin
+    create type payment_period_type as enum ('weekly', 'monthly', 'quarterly', 'custom');
+exception
+    when duplicate_object then null;
+end $$;
+
+do $$ begin
+    create type user_role as enum ('owner', 'admin', 'member');
+exception
+    when duplicate_object then null;
+end $$;
 
 -- Profiles (synced with auth.users)
-create table public.profiles (
+create table if not exists public.profiles (
   id uuid references auth.users not null primary key,
   email text,
   full_name text,
@@ -15,21 +24,22 @@ create table public.profiles (
 );
 
 -- Groups
-create table public.groups (
+create table if not exists public.groups (
   id uuid default uuid_generate_v4() primary key,
   name text not null,
   description text,
-  image_url text, -- Added image_url
+  image_url text,
   created_by uuid references public.profiles(id) not null,
   workouts_per_week int default 3,
   fine_amount decimal(10, 2) default 5.00,
   payment_period payment_period_type default 'weekly',
+  week_start_day text default 'Monday',
   invite_code text unique default substring(md5(random()::text) from 0 for 8),
   created_at timestamptz default now()
 );
 
 -- Group Members
-create table public.group_members (
+create table if not exists public.group_members (
   id uuid default uuid_generate_v4() primary key,
   group_id uuid references public.groups(id) on delete cascade not null,
   user_id uuid references public.profiles(id) on delete cascade not null,
@@ -39,7 +49,7 @@ create table public.group_members (
 );
 
 -- Challenges (Weekly periods)
-create table public.challenges (
+create table if not exists public.challenges (
   id uuid default uuid_generate_v4() primary key,
   group_id uuid references public.groups(id) on delete cascade not null,
   start_date date not null,
@@ -50,7 +60,7 @@ create table public.challenges (
 );
 
 -- Workouts
-create table public.workouts (
+create table if not exists public.workouts (
   id uuid default uuid_generate_v4() primary key,
   user_id uuid references public.profiles(id) on delete cascade not null,
   group_id uuid references public.groups(id) on delete cascade not null,
@@ -62,16 +72,17 @@ create table public.workouts (
 );
 
 -- Opt-Ins (Double or Nothing)
-create table public.opt_ins (
+create table if not exists public.opt_ins (
   id uuid default uuid_generate_v4() primary key,
   user_id uuid references public.profiles(id) on delete cascade not null,
   challenge_id uuid references public.challenges(id) on delete cascade not null,
+  required_workouts int, -- Added for dynamic goals
   created_at timestamptz default now(),
   unique(user_id, challenge_id)
 );
 
 -- Fines
-create table public.fines (
+create table if not exists public.fines (
   id uuid default uuid_generate_v4() primary key,
   user_id uuid references public.profiles(id) on delete cascade not null,
   group_id uuid references public.groups(id) on delete cascade not null,
@@ -79,6 +90,8 @@ create table public.fines (
   amount decimal(10, 2) not null,
   reason text,
   paid boolean default false,
+  status text default 'pending', -- Added status
+  missed_workouts int default 0, -- Added missed_workouts
   created_at timestamptz default now()
 );
 
@@ -91,7 +104,7 @@ alter table public.workouts enable row level security;
 alter table public.opt_ins enable row level security;
 alter table public.fines enable row level security;
 
--- Helper function for membership checks (prevents recursion)
+-- Helper function for membership checks
 create or replace function public.is_group_member(_group_id uuid)
 returns boolean as $$
 begin
@@ -104,11 +117,11 @@ begin
 end;
 $$ language plpgsql security definer;
 
--- Profiles: Public read, self update
+-- Profiles
 create policy "Public profiles are viewable by everyone" on public.profiles for select using (true);
 create policy "Users can update own profile" on public.profiles for update using (auth.uid() = id);
 
--- Groups: Viewable by members or creator, Insert by auth users, Update by admins/owners
+-- Groups
 create policy "Groups viewable by members or creator" on public.groups for select using (
   public.is_group_member(id) OR created_by = auth.uid()
 );
@@ -117,13 +130,13 @@ create policy "Groups updatable by admins" on public.groups for update using (
   exists (select 1 from public.group_members where group_id = public.groups.id and user_id = auth.uid() and role in ('owner', 'admin'))
 );
 
--- Group Members: Viewable by group members
+-- Group Members
 create policy "Members viewable by group members" on public.group_members for select using (
   public.is_group_member(group_id)
 );
 create policy "Self join" on public.group_members for insert with check (auth.uid() = user_id);
 
--- Challenges: Viewable by group members, Insert by group members
+-- Challenges
 create policy "Challenges viewable by group members" on public.challenges for select using (
   public.is_group_member(group_id)
 );
@@ -131,32 +144,43 @@ create policy "Challenges insertable by group members" on public.challenges for 
   public.is_group_member(group_id)
 );
 
--- Workouts: Viewable by group members, Insert by self
+-- Workouts
 create policy "Workouts viewable by group members" on public.workouts for select using (
   public.is_group_member(group_id)
 );
 create policy "Users can insert own workouts" on public.workouts for insert with check (auth.uid() = user_id);
+-- Allow owners to update/delete their own workouts
+create policy "Users can update own workouts" on public.workouts for update using (auth.uid() = user_id);
+create policy "Users can delete own workouts" on public.workouts for delete using (auth.uid() = user_id);
 
--- Storage Buckets Setup
--- You must run this in the SQL Editor to create buckets if they don't exist
+-- Fines
+create policy "Fines viewable by group members" on public.fines for select using (
+  public.is_group_member(group_id)
+);
+create policy "Fines updatable by group members" on public.fines for update using (
+  public.is_group_member(group_id)
+);
+
+-- Opt-Ins
+create policy "Opt-ins viewable by owner" on public.opt_ins for select using (auth.uid() = user_id);
+create policy "Opt-ins insertable by owner" on public.opt_ins for insert with check (auth.uid() = user_id);
+create policy "Opt-ins updatable by owner" on public.opt_ins for update using (auth.uid() = user_id);
+
+-- Storage Buckets & Policies (Idempotent)
 insert into storage.buckets (id, name, public) values ('workouts', 'workouts', true) on conflict do nothing;
 insert into storage.buckets (id, name, public) values ('group_images', 'group_images', true) on conflict do nothing;
 insert into storage.buckets (id, name, public) values ('profile_images', 'profile_images', true) on conflict do nothing;
 
--- Storage Policies
--- Workouts
 create policy "Workout images are publicly accessible" on storage.objects for select using ( bucket_id = 'workouts' );
 create policy "Users can upload workout images" on storage.objects for insert with check ( bucket_id = 'workouts' and auth.uid() = owner );
 
--- Group Images
 create policy "Group images are publicly accessible" on storage.objects for select using ( bucket_id = 'group_images' );
 create policy "Users can upload group images" on storage.objects for insert with check ( bucket_id = 'group_images' and auth.role() = 'authenticated' );
 
--- Profile Images
 create policy "Profile images are publicly accessible" on storage.objects for select using ( bucket_id = 'profile_images' );
 create policy "Users can upload profile images" on storage.objects for insert with check ( bucket_id = 'profile_images' and auth.uid() = owner );
 
--- Trigger to create profile on signup
+-- User Creation Trigger
 create or replace function public.handle_new_user()
 returns trigger as $$
 begin
@@ -166,14 +190,14 @@ begin
 end;
 $$ language plpgsql security definer;
 
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- 1. Add week_start_day to groups
-alter table public.groups add column if not exists week_start_day text default 'Monday';
+-- Functions
 
--- 2. Function to calculate fines and reset challenges
+-- 1. Process Group Challenges (Weekly Cycle + Dynamic Goals + Fine Calc)
 create or replace function public.process_group_challenges(_group_id uuid)
 returns json as $$
 declare
@@ -185,7 +209,11 @@ declare
   _fine_amount decimal;
   _member record;
   _workout_count int;
+  _missed_workouts int;
   _fines_created int := 0;
+  _fine_record record;
+  _opt_in_record record;
+  _required_workouts int;
 begin
   -- Get Group Details
   select * into _group_record from public.groups where id = _group_id;
@@ -211,16 +239,8 @@ begin
     _start_date := _current_challenge.end_date + 1;
   end if;
 
-  -- Calculate End Date based on Payment Period
-  if _group_record.payment_period = 'weekly' then
-    _end_date := _start_date + 7;
-  elsif _group_record.payment_period = 'monthly' then
-    _end_date := _start_date + interval '1 month';
-  elsif _group_record.payment_period = 'quarterly' then
-    _end_date := _start_date + interval '3 months';
-  else
-    _end_date := _start_date + 7;
-  end if;
+  -- FORCE Weekly Cycle (7 days) regardless of payment period
+  _end_date := _start_date + 7;
 
   -- IF we had an expired challenge, calculate fines BEFORE creating new one
   if _current_challenge is not null then
@@ -232,12 +252,52 @@ begin
       and challenge_id = _current_challenge.id
       and user_id = _member.user_id;
 
-      -- Check if they met the goal
-      if _workout_count < _current_challenge.required_workouts then
-        _fine_amount := _group_record.fine_amount; 
+      -- Check Double or Nothing Status from PREVIOUS fines (pending_double_or_nothing)
+      for _fine_record in select * from public.fines 
+                          where user_id = _member.user_id 
+                          and group_id = _group_id 
+                          and status = 'pending_double_or_nothing' loop
         
-        insert into public.fines (user_id, group_id, challenge_id, amount, reason)
-        values (_member.user_id, _group_id, _current_challenge.id, _fine_amount, 'Missed workout goal');
+        -- Check if there was an opt-in record for this challenge to get the custom goal
+        select * into _opt_in_record from public.opt_ins 
+        where user_id = _member.user_id 
+        and challenge_id = _current_challenge.id;
+
+        _required_workouts := _current_challenge.required_workouts;
+        if _opt_in_record is not null and _opt_in_record.required_workouts is not null then
+           _required_workouts := _opt_in_record.required_workouts;
+        end if;
+
+        if _workout_count >= _required_workouts then
+          -- WON: Forgive the fine
+          update public.fines set status = 'forgiven', amount = 0 where id = _fine_record.id;
+        else
+          -- LOST: Revert to UNPAID (Original Amount) and mark as DoN lost
+          update public.fines 
+          set status = 'unpaid', 
+              reason = reason || ' (Double or Nothing Lost)' 
+          where id = _fine_record.id;
+        end if;
+      end loop;
+
+      -- Check if they met the goal for THIS week
+      -- Check for Opt-In for THIS challenge
+      select * into _opt_in_record from public.opt_ins 
+      where user_id = _member.user_id 
+      and challenge_id = _current_challenge.id;
+
+      _required_workouts := _current_challenge.required_workouts;
+      if _opt_in_record is not null and _opt_in_record.required_workouts is not null then
+          _required_workouts := _opt_in_record.required_workouts;
+      end if;
+
+      if _workout_count < _required_workouts then
+        _missed_workouts := _required_workouts - _workout_count;
+        -- Fine Amount = Base Fine * Missed Workouts
+        _fine_amount := _group_record.fine_amount * _missed_workouts; 
+        
+        insert into public.fines (user_id, group_id, challenge_id, amount, reason, status, missed_workouts)
+        values (_member.user_id, _group_id, _current_challenge.id, _fine_amount, 'Missed ' || _missed_workouts || ' workouts', 'pending', _missed_workouts);
         
         _fines_created := _fines_created + 1;
       end if;
@@ -252,5 +312,28 @@ begin
   -- Return the new challenge
   select * into _current_challenge from public.challenges where id = _new_challenge_id;
   return row_to_json(_current_challenge);
+end;
+$$ language plpgsql security definer;
+
+-- 2. Opt-In to Double or Nothing
+create or replace function public.opt_in_double_or_nothing(
+  _fine_id uuid,
+  _user_id uuid,
+  _group_id uuid,
+  _challenge_id uuid,
+  _required_workouts int
+)
+returns void as $$
+begin
+  -- Update Fine Status
+  update public.fines 
+  set status = 'pending_double_or_nothing' 
+  where id = _fine_id and user_id = _user_id;
+
+  -- Create Opt-In Record
+  insert into public.opt_ins (user_id, challenge_id, required_workouts)
+  values (_user_id, _challenge_id, _required_workouts)
+  on conflict (user_id, challenge_id) do update
+  set required_workouts = _required_workouts;
 end;
 $$ language plpgsql security definer;

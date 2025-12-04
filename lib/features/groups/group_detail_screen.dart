@@ -3,6 +3,7 @@ import '../../core/models/group.dart';
 import '../../core/services/supabase_service.dart';
 import 'settings_screen.dart';
 import '../workouts/upload_workout_screen.dart';
+import '../fines/fines_screen.dart';
 
 class GroupDetailScreen extends StatefulWidget {
   final Group group;
@@ -20,6 +21,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
 
   List<Map<String, dynamic>> _workouts = [];
   List<Map<String, dynamic>> _fines = [];
+  int? _userPersonalGoal;
 
   @override
   void initState() {
@@ -51,12 +53,27 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
             .eq('challenge_id', challengeResponse['id'])
             .order('created_at', ascending: false);
         workoutsResponse = List<Map<String, dynamic>>.from(response);
+
+        // Fetch User's Personal Goal (Opt-in)
+        final userId = SupabaseService.client.auth.currentUser!.id;
+        final optInRes = await SupabaseService.client
+            .from('opt_ins')
+            .select('required_workouts')
+            .eq('user_id', userId)
+            .eq('challenge_id', challengeResponse['id'])
+            .maybeSingle();
+
+        if (optInRes != null) {
+          _userPersonalGoal = optInRes['required_workouts'];
+        } else {
+          _userPersonalGoal = widget.group.workoutsPerWeek;
+        }
       }
 
       // Fetch ALL fines for this group to calculate totals
       final finesRes = await SupabaseService.client
           .from('fines')
-          .select()
+          .select('*, challenges(*)')
           .eq('group_id', widget.group.id);
       finesResponse = List<Map<String, dynamic>>.from(finesRes);
 
@@ -137,15 +154,26 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
           ),
           actions: [
             IconButton(
-              icon: const Icon(Icons.settings),
+              icon: const Icon(Icons.attach_money),
               onPressed: () async {
-                final result = await Navigator.push(
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => FinesScreen(group: widget.group),
+                  ),
+                );
+                _fetchGroupDetails();
+              },
+            ),
+            IconButton(
+              icon: const Icon(Icons.settings),
+              onPressed: () {
+                Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => GroupSettingsScreen(group: widget.group),
                   ),
                 );
-                if (result == true) _fetchGroupDetails();
               },
             ),
           ],
@@ -168,9 +196,25 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceAround,
                                 children: [
-                                  _buildStat(
-                                    'Workouts/Week',
-                                    '${widget.group.workoutsPerWeek}',
+                                  Builder(
+                                    builder: (context) {
+                                      final userId = SupabaseService
+                                          .client
+                                          .auth
+                                          .currentUser!
+                                          .id;
+                                      final userWorkoutsCount = _workouts
+                                          .where((w) => w['user_id'] == userId)
+                                          .length;
+                                      final goal =
+                                          _userPersonalGoal ??
+                                          widget.group.workoutsPerWeek;
+
+                                      return _buildStat(
+                                        'Your Progress',
+                                        '$userWorkoutsCount / $goal',
+                                      );
+                                    },
                                   ),
                                   _buildStat(
                                     'Fine',
@@ -202,14 +246,24 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
+                      SizedBox(
+                        width: double.infinity,
                         child: DataTable(
+                          columnSpacing: 24,
+                          headingRowHeight: 56,
+                          dataRowMinHeight: 48,
+                          dataRowMaxHeight: 64,
                           columns: const [
-                            DataColumn(label: Text('Member')),
-                            DataColumn(label: Text('Workouts')),
-                            DataColumn(label: Text('Owed (Period)')),
-                            DataColumn(label: Text('Total Owed')),
+                            DataColumn(label: Expanded(child: Text('Member'))),
+                            DataColumn(label: Text('Workouts'), numeric: true),
+                            DataColumn(
+                              label: Text('Owed\n(Period)'),
+                              numeric: true,
+                            ),
+                            DataColumn(
+                              label: Text('Total\nOwed'),
+                              numeric: true,
+                            ),
                           ],
                           rows: _members.map((member) {
                             final profile = member['profiles'];
@@ -220,25 +274,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                                 .where((w) => w['user_id'] == userId)
                                 .length;
 
-                            // Calculate Owed This Period (Fines linked to current challenge)
-                            final owedPeriod = _currentChallenge != null
-                                ? _fines
-                                      .where(
-                                        (f) =>
-                                            f['user_id'] == userId &&
-                                            f['challenge_id'] ==
-                                                _currentChallenge!['id'] &&
-                                            f['paid'] == false,
-                                      )
-                                      .fold(
-                                        0.0,
-                                        (sum, f) =>
-                                            sum +
-                                            (f['amount'] as num).toDouble(),
-                                      )
-                                : 0.0;
-
-                            // Calculate Total Owed (All unpaid fines)
+                            // Calculate Total Owed (Grand Total of all unpaid fines)
                             final totalOwed = _fines
                                 .where(
                                   (f) =>
@@ -250,6 +286,56 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                                   (sum, f) =>
                                       sum + (f['amount'] as num).toDouble(),
                                 );
+
+                            // Calculate Owed This Period based on Payment Period settings
+                            double owedPeriod = 0.0;
+                            if (_currentChallenge != null) {
+                              final now = DateTime.now();
+                              DateTime periodStart;
+
+                              // Determine the start of the "Current Period"
+                              switch (widget.group.paymentPeriod) {
+                                case 'monthly':
+                                  periodStart = now.subtract(
+                                    const Duration(days: 28),
+                                  );
+                                  break;
+                                case 'quarterly':
+                                  periodStart = now.subtract(
+                                    const Duration(days: 84),
+                                  );
+                                  break;
+                                case 'weekly':
+                                default:
+                                  // For weekly, only include the current active challenge
+                                  // We use start_date - 1 second to ensure we include it
+                                  periodStart = DateTime.parse(
+                                    _currentChallenge!['start_date'],
+                                  ).subtract(const Duration(seconds: 1));
+                                  break;
+                              }
+
+                              owedPeriod = _fines
+                                  .where((f) {
+                                    if (f['user_id'] != userId) return false;
+                                    if (f['paid'] == true) return false;
+
+                                    final challenge = f['challenges'];
+                                    if (challenge == null) return false;
+
+                                    // Check if the challenge ended AFTER the period start
+                                    // This includes current active challenge and recent closed ones within the window
+                                    final challengeEnd = DateTime.parse(
+                                      challenge['end_date'],
+                                    );
+                                    return challengeEnd.isAfter(periodStart);
+                                  })
+                                  .fold(
+                                    0.0,
+                                    (sum, f) =>
+                                        sum + (f['amount'] as num).toDouble(),
+                                  );
+                            }
 
                             return DataRow(
                               cells: [
@@ -269,7 +355,12 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                                             : null,
                                       ),
                                       const SizedBox(width: 8),
-                                      Text(profile['full_name'] ?? 'Unknown'),
+                                      Flexible(
+                                        child: Text(
+                                          profile['full_name'] ?? 'Unknown',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -308,15 +399,108 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                                           ? NetworkImage(profile['avatar_url'])
                                           : null,
                                       child: profile['avatar_url'] == null
-                                          ? Text(
-                                              (profile['full_name'] ?? '?')[0],
-                                            )
+                                          ? const Icon(Icons.person)
                                           : null,
                                     ),
                                     title: Text(
                                       profile['full_name'] ?? 'Unknown',
                                     ),
-                                    subtitle: Text(workout['created_at']),
+                                    subtitle: Text(
+                                      workout['created_at']
+                                          .toString()
+                                          .substring(0, 10),
+                                    ),
+                                    trailing:
+                                        workout['user_id'] ==
+                                            SupabaseService
+                                                .client
+                                                .auth
+                                                .currentUser
+                                                ?.id
+                                        ? PopupMenuButton<String>(
+                                            onSelected: (value) async {
+                                              if (value == 'edit') {
+                                                final result = await Navigator.push(
+                                                  context,
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        UploadWorkoutScreen(
+                                                          groupId:
+                                                              widget.group.id,
+                                                          challengeId:
+                                                              workout['challenge_id'],
+                                                          workout: workout,
+                                                        ),
+                                                  ),
+                                                );
+                                                if (result == true)
+                                                  _fetchGroupDetails();
+                                              } else if (value == 'delete') {
+                                                final confirm = await showDialog<bool>(
+                                                  context: context,
+                                                  builder: (context) =>
+                                                      AlertDialog(
+                                                        title: const Text(
+                                                          'Delete Workout?',
+                                                        ),
+                                                        content: const Text(
+                                                          'This cannot be undone.',
+                                                        ),
+                                                        actions: [
+                                                          TextButton(
+                                                            onPressed: () =>
+                                                                Navigator.pop(
+                                                                  context,
+                                                                  false,
+                                                                ),
+                                                            child: const Text(
+                                                              'Cancel',
+                                                            ),
+                                                          ),
+                                                          TextButton(
+                                                            onPressed: () =>
+                                                                Navigator.pop(
+                                                                  context,
+                                                                  true,
+                                                                ),
+                                                            child: const Text(
+                                                              'Delete',
+                                                              style: TextStyle(
+                                                                color:
+                                                                    Colors.red,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                );
+
+                                                if (confirm == true) {
+                                                  await SupabaseService.client
+                                                      .from('workouts')
+                                                      .delete()
+                                                      .eq('id', workout['id']);
+                                                  _fetchGroupDetails();
+                                                }
+                                              }
+                                            },
+                                            itemBuilder: (context) => [
+                                              const PopupMenuItem(
+                                                value: 'edit',
+                                                child: Text('Edit'),
+                                              ),
+                                              const PopupMenuItem(
+                                                value: 'delete',
+                                                child: Text(
+                                                  'Delete',
+                                                  style: TextStyle(
+                                                    color: Colors.red,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          )
+                                        : null,
                                   ),
                                   if (workout['image_url'] != null)
                                     Image.network(
