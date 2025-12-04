@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/services/supabase_service.dart';
 import '../auth/auth_service.dart';
 import '../groups/create_group_screen.dart';
+import '../profile/edit_profile_screen.dart';
 import '../../core/models/group.dart';
 import '../groups/group_detail_screen.dart';
 
@@ -54,11 +55,17 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('My Groups'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.logout),
+            icon: const Icon(Icons.account_circle),
             onPressed: () async {
-              await AuthService().signOut();
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const EditProfileScreen(),
+                ),
+              );
             },
           ),
+          IconButton(icon: const Icon(Icons.logout), onPressed: _signOut),
         ],
       ),
       body: _isLoading

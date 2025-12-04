@@ -19,6 +19,7 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Group Workout',
       theme: AppTheme.darkTheme,
+      debugShowCheckedModeBanner: false,
       home: const AuthGate(),
     );
   }

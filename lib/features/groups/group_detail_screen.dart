@@ -19,6 +19,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
   Map<String, dynamic>? _currentChallenge;
 
   List<Map<String, dynamic>> _workouts = [];
+  List<Map<String, dynamic>> _fines = [];
 
   @override
   void initState() {
@@ -34,17 +35,15 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
           .select('*, profiles(*)')
           .eq('group_id', widget.group.id);
 
-      // Fetch active challenge
-      final challengeResponse = await SupabaseService.client
-          .from('challenges')
-          .select()
-          .eq('group_id', widget.group.id)
-          .gte('end_date', DateTime.now().toIso8601String())
-          .lte('start_date', DateTime.now().toIso8601String())
-          .maybeSingle();
+      // 2. Fetch Current Challenge via RPC (handles auto-start/reset)
+      final challengeResponse = await SupabaseService.client.rpc(
+        'process_group_challenges',
+        params: {'_group_id': widget.group.id},
+      );
 
-      // Fetch workouts if challenge exists
       List<Map<String, dynamic>> workoutsResponse = [];
+      List<Map<String, dynamic>> finesResponse = [];
+
       if (challengeResponse != null) {
         final response = await SupabaseService.client
             .from('workouts')
@@ -54,10 +53,18 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
         workoutsResponse = List<Map<String, dynamic>>.from(response);
       }
 
+      // Fetch ALL fines for this group to calculate totals
+      final finesRes = await SupabaseService.client
+          .from('fines')
+          .select()
+          .eq('group_id', widget.group.id);
+      finesResponse = List<Map<String, dynamic>>.from(finesRes);
+
       setState(() {
         _members = List<Map<String, dynamic>>.from(membersResponse);
         _currentChallenge = challengeResponse;
         _workouts = workoutsResponse;
+        _fines = finesResponse;
         _isLoading = false;
       });
     } catch (e) {
@@ -195,31 +202,88 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      ListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _members.length,
-                        itemBuilder: (context, index) {
-                          final member = _members[index];
-                          final profile = member['profiles'];
-                          // Calculate workouts count for this member
-                          final memberWorkouts = _workouts
-                              .where((w) => w['user_id'] == member['user_id'])
-                              .length;
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: DataTable(
+                          columns: const [
+                            DataColumn(label: Text('Member')),
+                            DataColumn(label: Text('Workouts')),
+                            DataColumn(label: Text('Owed (Period)')),
+                            DataColumn(label: Text('Total Owed')),
+                          ],
+                          rows: _members.map((member) {
+                            final profile = member['profiles'];
+                            final userId = member['user_id'];
 
-                          return ListTile(
-                            leading: CircleAvatar(
-                              backgroundImage: profile['avatar_url'] != null
-                                  ? NetworkImage(profile['avatar_url'])
-                                  : null,
-                              child: profile['avatar_url'] == null
-                                  ? Text((profile['full_name'] ?? '?')[0])
-                                  : null,
-                            ),
-                            title: Text(profile['full_name'] ?? 'Unknown'),
-                            trailing: Text('$memberWorkouts workouts'),
-                          );
-                        },
+                            // Calculate Workouts for this user in current challenge
+                            final userWorkouts = _workouts
+                                .where((w) => w['user_id'] == userId)
+                                .length;
+
+                            // Calculate Owed This Period (Fines linked to current challenge)
+                            final owedPeriod = _currentChallenge != null
+                                ? _fines
+                                      .where(
+                                        (f) =>
+                                            f['user_id'] == userId &&
+                                            f['challenge_id'] ==
+                                                _currentChallenge!['id'] &&
+                                            f['paid'] == false,
+                                      )
+                                      .fold(
+                                        0.0,
+                                        (sum, f) =>
+                                            sum +
+                                            (f['amount'] as num).toDouble(),
+                                      )
+                                : 0.0;
+
+                            // Calculate Total Owed (All unpaid fines)
+                            final totalOwed = _fines
+                                .where(
+                                  (f) =>
+                                      f['user_id'] == userId &&
+                                      f['paid'] == false,
+                                )
+                                .fold(
+                                  0.0,
+                                  (sum, f) =>
+                                      sum + (f['amount'] as num).toDouble(),
+                                );
+
+                            return DataRow(
+                              cells: [
+                                DataCell(
+                                  Row(
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 16,
+                                        backgroundImage:
+                                            profile['avatar_url'] != null
+                                            ? NetworkImage(
+                                                profile['avatar_url'],
+                                              )
+                                            : null,
+                                        child: profile['avatar_url'] == null
+                                            ? const Icon(Icons.person, size: 16)
+                                            : null,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(profile['full_name'] ?? 'Unknown'),
+                                    ],
+                                  ),
+                                ),
+                                DataCell(Text(userWorkouts.toString())),
+                                DataCell(
+                                  Text('\$${owedPeriod.toStringAsFixed(2)}'),
+                                ),
+                                DataCell(
+                                  Text('\$${totalOwed.toStringAsFixed(2)}'),
+                                ),
+                              ],
+                            );
+                          }).toList(),
+                        ),
                       ),
                     ],
                   ),

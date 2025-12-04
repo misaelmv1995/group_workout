@@ -7,6 +7,7 @@ class Group {
   final int workoutsPerWeek;
   final double fineAmount;
   final String paymentPeriod;
+  final String weekStartDay;
   final String inviteCode;
   final DateTime createdAt;
 
@@ -19,6 +20,7 @@ class Group {
     required this.workoutsPerWeek,
     required this.fineAmount,
     required this.paymentPeriod,
+    required this.weekStartDay,
     required this.inviteCode,
     required this.createdAt,
   });
@@ -33,6 +35,7 @@ class Group {
       workoutsPerWeek: json['workouts_per_week'],
       fineAmount: (json['fine_amount'] as num).toDouble(),
       paymentPeriod: json['payment_period'],
+      weekStartDay: json['week_start_day'] ?? 'Monday',
       inviteCode: json['invite_code'],
       createdAt: DateTime.parse(json['created_at']),
     );

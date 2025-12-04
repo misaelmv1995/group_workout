@@ -21,6 +21,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
 
   int _workoutsPerWeek = 3;
   String _paymentPeriod = 'weekly';
+  String _weekStartDay = 'Monday';
   XFile? _imageFile;
   bool _isLoading = false;
 
@@ -72,6 +73,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
             'workouts_per_week': _workoutsPerWeek,
             'fine_amount': double.parse(_fineAmountController.text),
             'payment_period': _paymentPeriod,
+            'week_start_day': _weekStartDay,
           })
           .select()
           .single();
@@ -188,6 +190,17 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
                 DropdownMenuItem(value: 'custom', child: Text('Custom')),
               ],
               onChanged: (val) => setState(() => _paymentPeriod = val!),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: _weekStartDay,
+              decoration: const InputDecoration(labelText: 'Week Starts On'),
+              items: const [
+                DropdownMenuItem(value: 'Monday', child: Text('Monday')),
+                DropdownMenuItem(value: 'Sunday', child: Text('Sunday')),
+                DropdownMenuItem(value: 'Saturday', child: Text('Saturday')),
+              ],
+              onChanged: (val) => setState(() => _weekStartDay = val!),
             ),
             const SizedBox(height: 32),
             ElevatedButton(

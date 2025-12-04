@@ -16,7 +16,9 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
   late TextEditingController _nameController;
   late TextEditingController _fineAmountController;
   late int _workoutsPerWeek;
+  late double _fineAmount;
   late String _paymentPeriod;
+  late String _weekStartDay;
   bool _isLoading = false;
 
   @override
@@ -27,7 +29,9 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
       text: widget.group.fineAmount.toString(),
     );
     _workoutsPerWeek = widget.group.workoutsPerWeek;
+    _fineAmount = widget.group.fineAmount;
     _paymentPeriod = widget.group.paymentPeriod;
+    _weekStartDay = widget.group.weekStartDay;
   }
 
   Future<void> _updateSettings() async {
@@ -41,8 +45,9 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
           .update({
             'name': _nameController.text,
             'workouts_per_week': _workoutsPerWeek,
-            'fine_amount': double.parse(_fineAmountController.text),
+            'fine_amount': _fineAmount,
             'payment_period': _paymentPeriod,
+            'week_start_day': _weekStartDay,
           })
           .eq('id', widget.group.id);
 
@@ -128,7 +133,18 @@ class _GroupSettingsScreenState extends State<GroupSettingsScreen> {
               ],
               onChanged: (val) => setState(() => _paymentPeriod = val!),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: _weekStartDay,
+              decoration: const InputDecoration(labelText: 'Week Starts On'),
+              items: const [
+                DropdownMenuItem(value: 'Monday', child: Text('Monday')),
+                DropdownMenuItem(value: 'Sunday', child: Text('Sunday')),
+                DropdownMenuItem(value: 'Saturday', child: Text('Saturday')),
+              ],
+              onChanged: (val) => setState(() => _weekStartDay = val!),
+            ),
+            const SizedBox(height: 32),
             ListTile(
               title: const Text('Invite Code'),
               subtitle: Text(
